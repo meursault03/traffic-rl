@@ -27,7 +27,7 @@ Read only the documents relevant to the task. Add nested instructions or additio
 
 ## Validation and changes
 
-- This is the documentation phase. No project build, lint or test commands are available. Review local links, examples and consistency. Update this section when commands exist.
-- After implementation is authorized, verify changes against the simulation invariants, controller behavior, Q-value updates and seeded replay relevant to the milestone.
+- Use `npm run test` for deterministic core/replay tests and `npm run build` for strict type-check and static output.
+- Verify changes against the simulation invariants, controller behavior, Q-value updates and seeded replay relevant to the milestone.
 - Record consequential choices as **Approved**, **Proposed** or **Open** in [Architecture](docs/ARCHITECTURE.md) and in the owning spec as needed. Include alternatives, trade-offs, the recommendation and its impact. Obtain approval before implementing consequential proposals.
 - Preserve existing changes. Do not scaffold, install dependencies or configure infrastructure during the documentation phase. Commit, push and publish only with explicit authorization.

@@ -12,7 +12,7 @@ A interface proposta permite ajustar a intensidade e a distribuição do tráfeg
 
 ## Estado atual
 
-Fase de documentação inicial. A arquitetura e os parâmetros experimentais aguardam revisão. O simulador, os dados experimentais e o ambiente de desenvolvimento ainda serão criados.
+MVP implementado em TypeScript com motor determinístico, controladores fixo/heurístico/Q-Learning, treino no navegador, inspeção da tabela Q e comparação reproduzível de cenários.
 
 ## Documentação
 
@@ -27,8 +27,13 @@ Fase de documentação inicial. A arquitetura e os parâmetros experimentais agu
 | [Plano de implementação](docs/ROADMAP.md) | Ordem de trabalho, entregas e validação |
 | [Convenções para agentes](AGENTS.md) | Orientação por tipo de tarefa |
 
-## Desenvolvimento e execução · provisório
+## Desenvolvimento e execução
 
-Nesta fase, o trabalho é revisar os arquivos Markdown e aprovar as decisões em [Arquitetura](docs/ARCHITECTURE.md). Ainda não há scripts de instalação, execução, build ou testes.
+```bash
+npm install
+npm run test
+npm run build
+npm run dev
+```
 
-Após aprovação e inicialização, a rotina proposta será instalar as dependências locais, rodar os testes e iniciar o servidor de desenvolvimento. Para o seminário, a proposta é preparar uma versão estática com todos os recursos e servi-la por HTTP local. Os comandos e pré-requisitos exatos serão documentados quando estiverem disponíveis.
+Para ensaio offline, sirva `dist/` por HTTP local ou use `npm run dev` em uma máquina preparada. A apresentação não depende de serviços externos ou CDNs.

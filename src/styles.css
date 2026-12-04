@@ -1,0 +1,73 @@
+:root {
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  color: #172033;
+  background: #eef2f7;
+  font-synthesis: none;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 1100px; }
+button, select, input { font: inherit; }
+button { border: 1px solid #ccd4e0; border-radius: 8px; background: white; color: #172033; padding: 9px 12px; cursor: pointer; }
+button:hover { border-color: #2563eb; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+button.primary { background: #2563eb; color: white; border-color: #2563eb; }
+.topbar { height: 84px; background: #111827; color: white; display: flex; align-items: center; justify-content: space-between; padding: 0 28px; }
+.topbar h1 { margin: 2px 0 0; font-size: 24px; }
+.eyebrow { margin: 0; color: #93c5fd; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+.status-pills { display: flex; gap: 8px; }
+.pill { border: 1px solid #64748b; border-radius: 999px; padding: 7px 10px; font-size: 12px; }
+.pill.ok { border-color: #34d399; color: #a7f3d0; }
+.layout { display: grid; grid-template-columns: minmax(680px, 1.7fr) minmax(340px, .8fr); gap: 14px; padding: 14px; }
+.panel { background: white; border: 1px solid #dce3ec; border-radius: 12px; box-shadow: 0 3px 12px rgb(15 23 42 / 6%); }
+.intersection-panel { min-height: 590px; padding: 14px; }
+.intersection-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.intersection-header div { display: flex; flex-direction: column; gap: 4px; }
+#boundaryLabel { color: #64748b; font-size: 13px; }
+.phase-chip { background: #ecfdf5; color: #166534; border: 1px solid #86efac; border-radius: 999px; padding: 8px 12px; }
+.intersection { height: 430px; position: relative; overflow: hidden; background: #dfe7d8; border: 1px solid #cbd5e1; border-radius: 8px; }
+.road { position: absolute; background: #475569; }
+.road-ns { width: 170px; height: 100%; left: calc(50% - 85px); }
+.road-ew { height: 170px; width: 100%; top: calc(50% - 85px); }
+.crosswalk { position: absolute; z-index: 3; opacity: .75; background: repeating-linear-gradient(90deg, white 0 8px, transparent 8px 16px); }
+.crosswalk.horizontal { width: 170px; height: 18px; top: calc(50% - 9px); left: calc(50% - 85px); }
+.crosswalk.vertical { height: 170px; width: 18px; left: calc(50% - 9px); top: calc(50% - 85px); transform: rotate(90deg); }
+.approach { position: absolute; z-index: 4; }
+.north { left: calc(50% - 68px); top: 8px; width: 136px; }
+.south { left: calc(50% - 68px); bottom: 8px; width: 136px; }
+.east { right: 8px; top: calc(50% - 68px); height: 136px; }
+.west { left: 8px; top: calc(50% - 68px); height: 136px; }
+.queue-label { background: white; border: 1px solid #94a3b8; border-radius: 6px; width: 92px; margin: auto; text-align: center; padding: 4px; font-size: 11px; }
+.east .queue-label, .west .queue-label { writing-mode: vertical-rl; width: 34px; height: 92px; position: absolute; top: 22px; }
+.east .queue-label { right: 0; }.west .queue-label { left: 0; }
+.cars { display: flex; justify-content: center; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
+.east .cars, .west .cars { position: absolute; display: grid; gap: 4px; top: 0; }
+.east .cars { right: 42px; }.west .cars { left: 42px; }
+.car { width: 18px; height: 30px; border-radius: 4px; background: #fbbf24; border: 2px solid #92400e; display: block; }
+.east .car, .west .car { width: 30px; height: 18px; }
+.more { background: #fff; border: 1px solid #94a3b8; border-radius: 12px; padding: 2px 5px; font-size: 11px; }
+.signal { position: absolute; z-index: 6; width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; color: white; font-weight: 800; border: 4px solid white; box-shadow: 0 2px 8px #0f172a66; }
+.signal.green { background: #16a34a; }.signal.yellow { background: #d97706; }.signal.red { background: #dc2626; }
+.north-signal { left: calc(50% - 116px); top: 100px; }.south-signal { left: calc(50% + 74px); bottom: 100px; }
+.east-signal { right: 100px; top: calc(50% - 116px); }.west-signal { left: 100px; top: calc(50% + 74px); }
+.controls { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)) repeat(4, auto); gap: 8px; align-items: end; margin-top: 12px; }
+.controls label, .training-grid label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 700; }
+.controls select, .controls input, .training-grid input, .row-selectors select { width: 100%; border: 1px solid #cbd5e1; border-radius: 7px; background: white; padding: 8px; }
+.decision-panel { grid-row: span 2; padding: 16px; }
+.decision-panel h2, .training-panel h2, .comparison-panel h2 { margin-top: 0; }
+.reason { min-height: 62px; background: #eff6ff; border-left: 4px solid #3b82f6; border-radius: 6px; padding: 10px; }
+.decision-data { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.decision-data div { border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px; }
+.decision-data dt { color: #64748b; font-size: 11px; }.decision-data dd { margin: 4px 0 0; font-weight: 800; }
+.row-selectors { display: grid; grid-template-columns: 1fr 100px; gap: 8px; }
+.q-table { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.q-table div { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; display: flex; justify-content: space-between; }
+.source { color: #64748b; font-size: 12px; }
+.training-panel { padding: 16px; }
+.training-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.training-actions, .comparison-actions { display: flex; gap: 8px; margin-top: 10px; }
+#rewardChart { width: 100%; height: 180px; border: 1px solid #e2e8f0; border-radius: 8px; margin-top: 10px; }
+.comparison-panel { grid-column: 1 / -1; padding: 16px; }
+.comparison-table table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+.comparison-table th, .comparison-table td { border-bottom: 1px solid #e2e8f0; text-align: left; padding: 8px; }
+.caveat { color: #64748b; font-size: 12px; }
+@media (max-width: 1200px) { .controls { grid-template-columns: repeat(4, 1fr); } }
