@@ -7,6 +7,7 @@ import { createZeroTable, decodeState, encodeState, TabularQLearning } from './c
 import { runEpisode } from './runners/run';
 import { trainAsync, validateTrainingConfig, type TrainingConfig } from './runners/training';
 import { validatePolicy, type PolicyArtifact } from './policies/policy';
+import { getTickDuration, getVehicleTransitionDuration, type PlaybackRate } from './ui/playback';
 
 const app = document.querySelector<HTMLDivElement>('#app');
 if (!app) throw new Error('Elemento raiz não encontrado.');
@@ -21,8 +22,10 @@ let horizon = 600;
 let tape = generateArrivalTape({ intensity, nsShare, horizon, seed });
 let engine = new IntersectionEngine(tape, horizon);
 let playing = false;
-let playTimer: number | null = null;
-let playbackSpeed = 250;
+let playbackFrame: number | null = null;
+let playbackRate: PlaybackRate = 2;
+let lastFrameTime = 0;
+let playbackAccumulator = 0;
 let trainedTable = createZeroTable();
 let trainedReady = false;
 let trainingRewards: number[] = [];
@@ -51,15 +54,20 @@ app.innerHTML = `
       </div>
       <div id="intersection" class="intersection" aria-label="Representação do cruzamento">
         <div class="road road-ns"></div><div class="road road-ew"></div>
-        <div class="crosswalk horizontal"></div><div class="crosswalk vertical"></div>
-        <div class="approach north"><div class="queue-label">NORTE <strong id="northCount">0</strong></div><div id="northCars" class="cars"></div></div>
-        <div class="approach south"><div class="queue-label">SUL <strong id="southCount">0</strong></div><div id="southCars" class="cars"></div></div>
-        <div class="approach east"><div class="queue-label">LESTE <strong id="eastCount">0</strong></div><div id="eastCars" class="cars"></div></div>
-        <div class="approach west"><div class="queue-label">OESTE <strong id="westCount">0</strong></div><div id="westCars" class="cars"></div></div>
-        <div id="northSignal" class="signal north-signal" aria-label="Sinal norte">N</div>
-        <div id="southSignal" class="signal south-signal" aria-label="Sinal sul">S</div>
-        <div id="eastSignal" class="signal east-signal" aria-label="Sinal leste">L</div>
-        <div id="westSignal" class="signal west-signal" aria-label="Sinal oeste">O</div>
+        <div class="lane-marking marking-ns"></div><div class="lane-marking marking-ew"></div>
+        <div id="carLayer" class="car-layer" aria-hidden="true"></div>
+        <div class="stop-line stop-line-north"></div>
+        <div class="stop-line stop-line-south"></div>
+        <div class="stop-line stop-line-west"></div>
+        <div class="stop-line stop-line-east"></div>
+        <div class="approach north"><div class="queue-label">NORTE <strong id="northCount">0</strong></div></div>
+        <div class="approach south"><div class="queue-label">SUL <strong id="southCount">0</strong></div></div>
+        <div class="approach east"><div class="queue-label">LESTE <strong id="eastCount">0</strong></div></div>
+        <div class="approach west"><div class="queue-label">OESTE <strong id="westCount">0</strong></div></div>
+        <div id="northSignal" class="traffic-light north-signal" aria-label="Semáforo norte"><span class="lamp red"></span><span class="lamp yellow"></span><span class="lamp green"></span><b>N</b></div>
+        <div id="southSignal" class="traffic-light south-signal" aria-label="Semáforo sul"><span class="lamp red"></span><span class="lamp yellow"></span><span class="lamp green"></span><b>S</b></div>
+        <div id="eastSignal" class="traffic-light east-signal" aria-label="Semáforo leste"><span class="lamp red"></span><span class="lamp yellow"></span><span class="lamp green"></span><b>L</b></div>
+        <div id="westSignal" class="traffic-light west-signal" aria-label="Semáforo oeste"><span class="lamp red"></span><span class="lamp yellow"></span><span class="lamp green"></span><b>O</b></div>
       </div>
       <div class="controls">
         <label>Controlador
@@ -75,6 +83,9 @@ app.innerHTML = `
         </label>
         <label>Distribuição NS/EW
           <select id="shareSelect"><option value="0.5" selected>50 / 50</option><option value="0.65">65 / 35</option><option value="0.35">35 / 65</option></select>
+        </label>
+        <label>Ritmo da reprodução
+          <select id="playbackRateSelect"><option value="1">1× · tempo normal</option><option value="2" selected>2× · demonstração</option></select>
         </label>
         <label>Semente <input id="seedInput" type="number" min="0" max="4294967295" value="30000"></label>
         <button id="playButton" class="primary">Iniciar</button>
@@ -139,19 +150,157 @@ function getController(): Controller {
   return fixedController;
 }
 
-function makeCars(container: HTMLElement, count: number, prefix: string): void {
-  container.replaceChildren();
-  for (let index = 0; index < Math.min(count, 8); index += 1) {
-    const car = document.createElement('span');
-    car.className = `car ${prefix}`;
-    car.textContent = '';
-    container.append(car);
+type ApproachIndex = 0 | 1 | 2 | 3;
+const CAR_SPACING = 43;
+
+interface VisualCar {
+  readonly element: HTMLSpanElement;
+  readonly approach: ApproachIndex;
+  state: 'entering' | 'waiting' | 'departing';
+}
+
+const visualCars: Record<ApproachIndex, VisualCar[]> = { 0: [], 1: [], 2: [], 3: [] };
+let visualProcessedTick = 0;
+
+function approachName(index: ApproachIndex): 'north' | 'south' | 'east' | 'west' {
+  return (['north', 'south', 'east', 'west'] as const)[index];
+}
+
+function clearVisualCars(): void {
+  document.querySelector('#carLayer')?.replaceChildren();
+  for (const index of [0, 1, 2, 3] as const) visualCars[index] = [];
+  visualProcessedTick = 0;
+}
+
+function createVisualCar(approach: ApproachIndex): VisualCar {
+  const element = document.createElement('span');
+  element.className = `animated-car ${approachName(approach)}-car`;
+  setCarMotionDurations(element);
+  document.querySelector('#carLayer')!.append(element);
+  return { element, approach, state: 'entering' };
+}
+
+function setCarMotionDurations(element: HTMLElement, arrivalDistance = 0): void {
+  if (element.classList.contains('is-departing')) return;
+  element.style.setProperty('--queue-motion-duration', `${getVehicleTransitionDuration(playbackRate, 'queue')}ms`);
+  element.style.setProperty('--arrival-motion-duration', `${getVehicleTransitionDuration(playbackRate, 'arrival', arrivalDistance)}ms`);
+  element.style.setProperty('--crossing-motion-duration', `${getVehicleTransitionDuration(playbackRate, 'crossing')}ms`);
+}
+
+function setVisualPosition(car: VisualCar, left: number, top: number, angle = 0): void {
+  car.element.style.left = `${left}px`;
+  car.element.style.top = `${top}px`;
+  car.element.style.transform = `rotate(${angle}deg)`;
+}
+
+function processVisualTick(): void {
+  const snapshot = engine.snapshot();
+  const latest = snapshot.ticks[snapshot.ticks.length - 1];
+  if (!latest || latest.time <= visualProcessedTick) return;
+  visualProcessedTick = latest.time;
+
+  for (let approach = 0; approach < 4; approach += 1) {
+    const index = approach as ApproachIndex;
+    if (latest.arrivals[index] === 1) {
+      const car = createVisualCar(index);
+      visualCars[index].push(car);
+      positionNewCar(car);
+    }
   }
-  if (count > 8) {
-    const more = document.createElement('span');
-    more.className = 'more';
-    more.textContent = `+${count - 8}`;
-    container.append(more);
+
+  const departingCars: { car: VisualCar; fromSpawn: boolean }[] = [];
+  for (let approach = 0; approach < 4; approach += 1) {
+    const index = approach as ApproachIndex;
+    if (latest.departures[index] === 1) {
+      const head = visualCars[index].shift();
+      if (head) {
+        const fromSpawn = head.state === 'entering' || head.element.classList.contains('is-entering');
+        head.state = 'departing';
+        departingCars.push({ car: head, fromSpawn });
+      }
+    }
+  }
+  positionWaitingCars(snapshot.queues);
+  for (const departure of departingCars) {
+    window.requestAnimationFrame(() => departVisualCar(departure.car, departure.fromSpawn));
+  }
+}
+
+function positionNewCar(car: VisualCar): void {
+  const intersection = document.querySelector<HTMLElement>('#intersection')!;
+  const width = intersection.clientWidth;
+  const height = intersection.clientHeight;
+  const centerX = width / 2;
+  const centerY = height / 2;
+  if (car.approach === 0) setVisualPosition(car, centerX - 64, -44, 180);
+  if (car.approach === 1) setVisualPosition(car, centerX + 40, height + 44, 0);
+  if (car.approach === 2) setVisualPosition(car, width + 7, centerY + 33, 270);
+  if (car.approach === 3) setVisualPosition(car, -56, centerY - 71, 90);
+  car.element.classList.add('is-entering');
+  const finishArrival = (event: TransitionEvent): void => {
+    if (event.target !== car.element || (event.propertyName !== 'left' && event.propertyName !== 'top')) return;
+    if (car.state === 'waiting') car.element.classList.remove('is-entering');
+    car.element.removeEventListener('transitionend', finishArrival);
+  };
+  car.element.addEventListener('transitionend', finishArrival);
+  void car.element.offsetWidth;
+  window.requestAnimationFrame(() => {
+    if (car.state !== 'entering') return;
+    car.state = 'waiting';
+    positionWaitingCars(engine.snapshot().queues);
+  });
+}
+
+function departVisualCar(car: VisualCar, fromSpawn: boolean): void {
+  if (car.state !== 'departing') return;
+  const startLeft = Number.parseFloat(window.getComputedStyle(car.element).left);
+  const startTop = Number.parseFloat(window.getComputedStyle(car.element).top);
+  car.element.classList.remove('is-entering');
+  car.element.classList.add('is-departing');
+  const intersection = document.querySelector<HTMLElement>('#intersection')!;
+  const width = intersection.clientWidth;
+  const height = intersection.clientHeight;
+  const centerX = width / 2;
+  const centerY = height / 2;
+  let destination: readonly [left: number, top: number];
+  if (car.approach === 0) destination = [centerX - 64, height + 44];
+  else if (car.approach === 1) destination = [centerX + 40, -44];
+  else if (car.approach === 2) destination = [-56, centerY + 33];
+  else destination = [width + 7, centerY - 71];
+  const distance = Math.hypot(destination[0] - startLeft, destination[1] - startTop);
+  const duration = getVehicleTransitionDuration(playbackRate, fromSpawn ? 'arrival' : 'crossing', distance);
+  car.element.style.setProperty('--crossing-motion-duration', `${duration}ms`);
+  setVisualPosition(car, destination[0], destination[1], car.approach === 0 ? 180 : car.approach === 1 ? 0 : car.approach === 2 ? 270 : 90);
+  window.setTimeout(() => car.element.remove(), duration + 80);
+}
+
+function positionWaitingCars(queues: readonly [number, number, number, number]): void {
+  const intersection = document.querySelector<HTMLElement>('#intersection')!;
+  const width = intersection.clientWidth;
+  const height = intersection.clientHeight;
+  const centerX = width / 2;
+  const centerY = height / 2;
+  for (let approach = 0; approach < 4; approach += 1) {
+    const index = approach as ApproachIndex;
+    const cars = visualCars[index].filter((car) => car.state === 'waiting');
+    const visibleCount = Math.min(queues[index], cars.length, 8);
+    cars.forEach((car, positionIndex) => {
+      car.element.style.display = positionIndex < visibleCount ? '' : 'none';
+    });
+    cars.slice(0, visibleCount).forEach((car, positionIndex) => {
+      let targetLeft: number;
+      let targetTop: number;
+      let angle: number;
+      if (index === 0) [targetLeft, targetTop, angle] = [centerX - 64, centerY - 150 - positionIndex * CAR_SPACING, 180];
+      else if (index === 1) [targetLeft, targetTop, angle] = [centerX + 40, centerY + 107 + positionIndex * CAR_SPACING, 0];
+      else if (index === 2) [targetLeft, targetTop, angle] = [centerX + 114 + positionIndex * CAR_SPACING, centerY + 33, 270];
+      else [targetLeft, targetTop, angle] = [centerX - 143 - positionIndex * CAR_SPACING, centerY - 71, 90];
+      const currentLeft = Number.parseFloat(car.element.style.left);
+      const currentTop = Number.parseFloat(car.element.style.top);
+      const arrivalDistance = Math.hypot(targetLeft - currentLeft, targetTop - currentTop);
+      if (arrivalDistance > 0) setCarMotionDurations(car.element, arrivalDistance);
+      setVisualPosition(car, targetLeft, targetTop, angle);
+    });
   }
 }
 
@@ -165,6 +314,11 @@ function signalLabel(axis: 'NS' | 'EW', phase: 'green' | 'yellow' | 'allRed'): s
 function updateUI(): void {
   const snapshot = engine.snapshot();
   const [north, south, east, west] = snapshot.queues;
+  const intersection = document.querySelector<HTMLElement>('#intersection')!;
+  intersection.classList.toggle('is-playing', playing);
+  intersection.classList.toggle('ns-flow', snapshot.phase === 'green' && snapshot.green === 'NS');
+  intersection.classList.toggle('ew-flow', snapshot.phase === 'green' && snapshot.green === 'EW');
+  intersection.classList.toggle('is-paused', !playing);
   document.querySelector('#timeLabel')!.textContent = `Tempo ${snapshot.time} / ${horizon} s`;
   document.querySelector('#boundaryLabel')!.textContent = `Próxima decisão: ${Math.ceil(snapshot.time / 5) * 5} s`;
   const phaseText = snapshot.phase === 'green'
@@ -177,22 +331,19 @@ function updateUI(): void {
   document.querySelector('#southCount')!.textContent = String(south);
   document.querySelector('#eastCount')!.textContent = String(east);
   document.querySelector('#westCount')!.textContent = String(west);
-  makeCars(document.querySelector('#northCars')!, north, 'north-car');
-  makeCars(document.querySelector('#southCars')!, south, 'south-car');
-  makeCars(document.querySelector('#eastCars')!, east, 'east-car');
-  makeCars(document.querySelector('#westCars')!, west, 'west-car');
+  processVisualTick();
 
   const nsGreen = snapshot.phase === 'green' && snapshot.green === 'NS';
   const ewGreen = snapshot.phase === 'green' && snapshot.green === 'EW';
   for (const id of ['northSignal', 'southSignal']) {
     const element = document.querySelector<HTMLElement>(`#${id}`)!;
-    element.className = `signal ${id} ${nsGreen ? 'green' : snapshot.phase === 'yellow' && snapshot.yellowAxis === 'NS' ? 'yellow' : 'red'}`;
-    element.textContent = nsGreen ? 'V' : snapshot.phase === 'yellow' && snapshot.yellowAxis === 'NS' ? 'A' : 'R';
+    const state = nsGreen ? 'green' : snapshot.phase === 'yellow' && snapshot.yellowAxis === 'NS' ? 'yellow' : 'red';
+    element.className = `traffic-light ${id} ${state}`;
   }
   for (const id of ['eastSignal', 'westSignal']) {
     const element = document.querySelector<HTMLElement>(`#${id}`)!;
-    element.className = `signal ${id} ${ewGreen ? 'green' : snapshot.phase === 'yellow' && snapshot.yellowAxis === 'EW' ? 'yellow' : 'red'}`;
-    element.textContent = ewGreen ? 'V' : snapshot.phase === 'yellow' && snapshot.yellowAxis === 'EW' ? 'A' : 'R';
+    const state = ewGreen ? 'green' : snapshot.phase === 'yellow' && snapshot.yellowAxis === 'EW' ? 'yellow' : 'red';
+    element.className = `traffic-light ${id} ${state}`;
   }
   document.querySelector('#stateStatus')!.textContent = snapshot.time >= horizon ? 'Concluído' : playing ? 'Em execução' : 'Parado';
   document.querySelector('#decisionReason')!.textContent = snapshot.activeControllerReason;
@@ -266,6 +417,7 @@ function resetEpisode(): void {
   seed = seedValue;
   tape = generateArrivalTape({ intensity, nsShare, horizon, seed });
   engine = new IntersectionEngine(tape, horizon);
+  clearVisualCars();
   applyDecisionBoundary();
   updateUI();
 }
@@ -273,14 +425,35 @@ function resetEpisode(): void {
 function startPlayback(): void {
   if (playing) return;
   playing = true;
-  playTimer = window.setInterval(advanceOneSecond, playbackSpeed);
+  lastFrameTime = 0;
+  playbackAccumulator = 0;
   updateUI();
+  playbackFrame = window.requestAnimationFrame(runPlaybackFrame);
+}
+
+function runPlaybackFrame(frameTime: number): void {
+  if (!playing) return;
+  if (lastFrameTime === 0) lastFrameTime = frameTime;
+  const elapsed = Math.min(frameTime - lastFrameTime, 1000);
+  lastFrameTime = frameTime;
+  playbackAccumulator += elapsed;
+
+  const tickDuration = getTickDuration(playbackRate);
+  let processedTicks = 0;
+  while (playbackAccumulator >= tickDuration && processedTicks < 4 && playing) {
+    playbackAccumulator -= tickDuration;
+    advanceOneSecond();
+    processedTicks += 1;
+  }
+  if (playing) playbackFrame = window.requestAnimationFrame(runPlaybackFrame);
 }
 
 function stopPlayback(): void {
   playing = false;
-  if (playTimer !== null) window.clearInterval(playTimer);
-  playTimer = null;
+  if (playbackFrame !== null) window.cancelAnimationFrame(playbackFrame);
+  playbackFrame = null;
+  lastFrameTime = 0;
+  playbackAccumulator = 0;
   updateUI();
 }
 
@@ -399,6 +572,10 @@ document.querySelector('#intensitySelect')!.addEventListener('change', (event) =
 document.querySelector('#shareSelect')!.addEventListener('change', (event) => {
   nsShare = Number((event.target as HTMLSelectElement).value);
   resetEpisode();
+});
+document.querySelector('#playbackRateSelect')!.addEventListener('change', (event) => {
+  playbackRate = Number((event.target as HTMLSelectElement).value) as PlaybackRate;
+  document.querySelectorAll<HTMLElement>('.animated-car').forEach(setCarMotionDurations);
 });
 document.querySelector('#playButton')!.addEventListener('click', startPlayback);
 document.querySelector('#pauseButton')!.addEventListener('click', stopPlayback);
