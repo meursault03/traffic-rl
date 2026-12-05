@@ -14,6 +14,12 @@ The presentation machine runs a local browser build. All visible labels and help
 
 Use clear typography, strong contrast, keyboard-operable controls and visible focus. Prefer static counts, calm motion and a data table alongside charts. Expose paused and completed states in text. Keep the intersection readable at the projector resolution. Treat animation as a teaching aid and allow users to slow down by pausing and stepping.
 
+## Current build
+
+- The reward chart uses Canvas 2D with a separate text summary, a device-scaled backing buffer, episode and reward axes, and a trailing mean of up to 20 episodes. It clears when a valid new run starts and retains the partial curve after cancellation.
+- Applying a completed policy resets playback. The applied policy remains frozen while another run trains. The comparison uses the most recently completed policy and offers the three reference modes before any training finishes.
+- The current comparison table reports mean wait, the mean of episode-level nearest-rank P95 values, mean remaining vehicles and mean departures over 20 shared tapes. Its caption identifies demand, horizon, seed range and policy source. The bundled policy, precomputed summary and comparison queue plot are still planned. See the [experiment protocol](EXPERIMENTS.md).
+
 ## Roteiro da demonstração · 9 min 30 s
 
 | Tempo | Ação na tela e ponto para explicar |
@@ -23,9 +29,9 @@ Use clear typography, strong contrast, keyboard-operable controls and visible fo
 | 1:40–2:30 | Reinicie com a mesma semente e mostre a heurística. Compare as filas dos dois eixos no instante da decisão. |
 | 2:30–3:15 | Selecione o agente com a tabela zerada. Mostre por que ele mantém a fase quando os valores empatam. |
 | 3:15–4:50 | Pause em uma decisão. Relacione as filas ao estado discretizado, as ações aos sinais e a recompensa à espera acumulada. Abra a linha correspondente na tabela Q. |
-| 4:50–6:05 | Mostre os parâmetros e a evolução da recompensa. Se houver tempo, inicie um treino curto para ilustrar exploração. Carregue a política treinada previamente. |
+| 4:50–6:05 | Mostre os parâmetros e a evolução da recompensa. Inicie o treino para ilustrar exploração e aplique a política concluída. |
 | 6:05–7:35 | Compare os controladores com as mesmas chegadas. Mostre a espera observada, as filas e os veículos que ainda aguardam. |
 | 7:35–8:35 | Troque a distribuição para concentrar a demanda no outro eixo. Observe a reação da política e mencione o cenário reservado para avaliação. |
 | 8:35–9:30 | Mostre os resultados medidos, a variação entre execuções e as limitações do modelo. Discuta em quais cenários cada controlador teve melhor desempenho e em quais os dados foram inconclusivos. |
 
-Deixe o servidor local pronto e abra o cenário e a semente escolhidos antes do seminário. Se o treino curto consumir tempo, use a política treinada e a série de recompensas gravada da mesma execução. Mantenha os dados dos experimentos disponíveis no navegador e nos slides para concluir a apresentação caso a reprodução ao vivo falhe. Use resultados medidos e confira a demonstração com a rede desconectada.
+Deixe o servidor local pronto e abra o cenário e a semente escolhidos antes do seminário. Na versão atual, prepare o treino na aba que será usada no seminário. Guarde nos slides os resultados medidos e uma captura da curva para cobrir uma falha de reprodução. Use resultados medidos e confira a demonstração com a rede desconectada.

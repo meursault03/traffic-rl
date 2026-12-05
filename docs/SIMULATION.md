@@ -27,7 +27,7 @@ At a decision boundary, apply the action before the next tick's arrivals. For a 
 2. Sample the four queue lengths to account for one second of waiting for each queued vehicle.
 3. Discharge the head of each nonempty green queue at `t + 1`. Then advance the signal clock and apply any phase transition at the boundary.
 
-A vehicle can arrive and depart within one green tick. Its modeled wait is one second, which includes the service tick by convention. Each episode must satisfy `arrivals = departures + queued at the horizon`. Verify FIFO order and phase boundaries from tick traces. The proposed model has no maximum green. Starvation is observable and belongs in the experiment discussion.
+A vehicle can arrive and depart within one green tick. Its modeled wait is one second, which includes the service tick by convention. Each episode must satisfy `arrivals = departures + queued at the horizon`. Verify FIFO order and phase boundaries from tick records. Live metrics count only processed arrivals and censor queued waits at the current clock. At the horizon, this clock is the episode horizon used by the evaluation protocol. The proposed model has no maximum green. Starvation is observable and belongs in the experiment discussion.
 
 ## State and visual representation
 

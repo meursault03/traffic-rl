@@ -17,6 +17,8 @@
 | **Proposed** Limit comparison UI workload | Use one live viewport plus a result table and a queue plot driven by shared tape data. Synchronized views make timing differences more visible and increase layout, playback and projector testing work. Add them only after the single-view demonstration is ready. [Interface](UI.md) |
 | **Proposed** Carry a trained policy into the offline demo | Use a small versioned JSON artifact. JS code or local storage alone makes provenance or transfer harder. Import and validate the bundled artifact using the same loader as any future file picker. [Product scope](PRODUCT.md) |
 
+The current implementation uses vanilla TypeScript and DOM controls with a Canvas 2D reward chart. Canvas fits the existing renderer and requires a separate textual summary. The engine emits each tick directly and exposes a constant-size playback snapshot. The evaluator owns the queue trace because it needs the complete episode. Training and playback consume ticks without keeping that trace. See the [current interface](UI.md) and [simulation metrics](SIMULATION.md).
+
 ## Proposed layout and dependency direction
 
 The paths below describe future work. Create each directory when its first milestone needs it.
