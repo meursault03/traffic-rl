@@ -1,7 +1,6 @@
 import { IntersectionEngine } from '../simulation/engine';
 import type { Controller } from '../simulation/types';
-import { encodeState, TabularQLearning, updateQ } from '../controllers/qlearning';
-import { createXorShift32, generateArrivalTape, type ScenarioSettings } from '../simulation/tape';
+import { generateArrivalTape, type ScenarioSettings } from '../simulation/tape';
 
 export interface EpisodeResult {
   readonly meanWait: number | null;
@@ -26,31 +25,18 @@ export function runEpisode(settings: ScenarioSettings, controller: Controller): 
   let cumulativeReward = 0;
   const trace: (readonly [number, number, number, number])[] = [];
   while (!engine.finished) {
-    if (engine.snapshot().time % 5 === 0) engine.applyDecision(controller);
-    engine.advanceTick();
-    if ((engine.snapshot().time % 5) === 0) {
-      const reward = engine.completeInterval();
-      cumulativeReward += reward;
-    }
+    if (engine.atDecisionBoundary) engine.applyDecision(controller);
+    trace.push(engine.advanceTick().queues);
+    if (engine.atDecisionBoundary) cumulativeReward += engine.completeInterval();
   }
   const metrics = engine.getMetrics();
-  const allWaits: number[] = [];
-  for (const record of engine.snapshot().ticks) {
-    trace.push(record.queues);
-  }
-  for (let index = 0; index < metrics.admissions; index += 1) {
-    if (index < 0) allWaits.push(0);
-  }
-  const snapshot = engine.snapshot();
-  const observedWaitSum = metrics.observedWaitSum;
-  const observedWaits = (metrics as { observedWaits: number[] }).observedWaits;
   return {
-    meanWait: metrics.admissions === 0 ? null : observedWaitSum / metrics.admissions,
-    p95Wait: nearestRankP95(observedWaits),
+    meanWait: metrics.admissions === 0 ? null : metrics.observedWaitSum / metrics.admissions,
+    p95Wait: nearestRankP95(metrics.observedWaits),
     admissions: metrics.admissions,
     departures: metrics.departures,
     remaining: metrics.remaining,
-    switches: snapshot.switches,
+    switches: engine.snapshot().switches,
     reward: cumulativeReward,
     traceQueues: trace,
   };

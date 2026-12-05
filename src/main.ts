@@ -1,7 +1,7 @@
 import './styles.css';
-import { IntersectionEngine } from './simulation/engine';
+import { DECISION_INTERVAL, IntersectionEngine } from './simulation/engine';
 import { generateArrivalTape, type ScenarioSettings } from './simulation/tape';
-import type { Action, Controller, DecisionObservation } from './simulation/types';
+import type { TickRecord, Action, Controller, DecisionObservation } from './simulation/types';
 import { FixedTimeController, QueueHeuristicController } from './controllers/baselines';
 import { createZeroTable, decodeState, encodeState, TabularQLearning } from './controllers/qlearning';
 import { runEpisode } from './runners/run';
@@ -160,7 +160,6 @@ interface VisualCar {
 }
 
 const visualCars: Record<ApproachIndex, VisualCar[]> = { 0: [], 1: [], 2: [], 3: [] };
-let visualProcessedTick = 0;
 
 function approachName(index: ApproachIndex): 'north' | 'south' | 'east' | 'west' {
   return (['north', 'south', 'east', 'west'] as const)[index];
@@ -169,7 +168,6 @@ function approachName(index: ApproachIndex): 'north' | 'south' | 'east' | 'west'
 function clearVisualCars(): void {
   document.querySelector('#carLayer')?.replaceChildren();
   for (const index of [0, 1, 2, 3] as const) visualCars[index] = [];
-  visualProcessedTick = 0;
 }
 
 function createVisualCar(approach: ApproachIndex): VisualCar {
@@ -193,12 +191,7 @@ function setVisualPosition(car: VisualCar, left: number, top: number, angle = 0)
   car.element.style.transform = `rotate(${angle}deg)`;
 }
 
-function processVisualTick(): void {
-  const snapshot = engine.snapshot();
-  const latest = snapshot.ticks[snapshot.ticks.length - 1];
-  if (!latest || latest.time <= visualProcessedTick) return;
-  visualProcessedTick = latest.time;
-
+function processVisualTick(latest: TickRecord): void {
   for (let approach = 0; approach < 4; approach += 1) {
     const index = approach as ApproachIndex;
     if (latest.arrivals[index] === 1) {
@@ -220,7 +213,7 @@ function processVisualTick(): void {
       }
     }
   }
-  positionWaitingCars(snapshot.queues);
+  positionWaitingCars(engine.snapshot().queues);
   for (const departure of departingCars) {
     window.requestAnimationFrame(() => departVisualCar(departure.car, departure.fromSpawn));
   }
@@ -320,7 +313,7 @@ function updateUI(): void {
   intersection.classList.toggle('ew-flow', snapshot.phase === 'green' && snapshot.green === 'EW');
   intersection.classList.toggle('is-paused', !playing);
   document.querySelector('#timeLabel')!.textContent = `Tempo ${snapshot.time} / ${horizon} s`;
-  document.querySelector('#boundaryLabel')!.textContent = `Próxima decisão: ${Math.ceil(snapshot.time / 5) * 5} s`;
+  document.querySelector('#boundaryLabel')!.textContent = `Próxima decisão: ${Math.ceil(snapshot.time / DECISION_INTERVAL) * DECISION_INTERVAL} s`;
   const phaseText = snapshot.phase === 'green'
     ? `${snapshot.green} verde · ${snapshot.greenAge} s`
     : snapshot.phase === 'yellow'
@@ -331,7 +324,6 @@ function updateUI(): void {
   document.querySelector('#southCount')!.textContent = String(south);
   document.querySelector('#eastCount')!.textContent = String(east);
   document.querySelector('#westCount')!.textContent = String(west);
-  processVisualTick();
 
   const nsGreen = snapshot.phase === 'green' && snapshot.green === 'NS';
   const ewGreen = snapshot.phase === 'green' && snapshot.green === 'EW';
@@ -386,23 +378,15 @@ function updateQTable(observation: DecisionObservation | null): void {
     mode === 'untrained' ? 'Fonte: tabela zerada' : 'Fonte: sem tabela Q ativa';
 }
 
-function applyDecisionBoundary(): void {
-  if (engine.snapshot().time % 5 !== 0 || engine.finished) return;
-  engine.applyDecision(getController());
-}
-
-function completeIntervalIfNeeded(): void {
-  if (engine.snapshot().time % 5 === 0) engine.completeInterval();
-}
-
 function advanceOneSecond(): void {
   if (engine.finished) {
     stopPlayback();
     return;
   }
-  if (engine.snapshot().time % 5 === 0) applyDecisionBoundary();
-  engine.advanceTick();
-  if (engine.snapshot().time % 5 === 0) completeIntervalIfNeeded();
+  if (engine.atDecisionBoundary) engine.applyDecision(getController());
+  const tick = engine.advanceTick();
+  if (engine.atDecisionBoundary) engine.completeInterval();
+  processVisualTick(tick);
   updateUI();
   if (engine.finished) stopPlayback();
 }
@@ -418,7 +402,6 @@ function resetEpisode(): void {
   tape = generateArrivalTape({ intensity, nsShare, horizon, seed });
   engine = new IntersectionEngine(tape, horizon);
   clearVisualCars();
-  applyDecisionBoundary();
   updateUI();
 }
 

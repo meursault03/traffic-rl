@@ -1,10 +1,6 @@
 import type { Action, Axis, Controller, DecisionObservation, TickRecord } from './types';
 
-interface Vehicle {
-  readonly id: number;
-  readonly arrivalTime: number;
-  departureTime: number | null;
-}
+export const DECISION_INTERVAL = 5;
 
 export interface EngineSnapshot {
   readonly time: number;
@@ -13,10 +9,7 @@ export interface EngineSnapshot {
   readonly phase: 'green' | 'yellow' | 'allRed';
   readonly yellowAxis: Axis | null;
   readonly queues: readonly [number, number, number, number];
-  readonly arrivals: readonly number[];
-  readonly departures: readonly number[];
   readonly switches: number;
-  readonly ticks: readonly TickRecord[];
   readonly activeControllerReason: string;
   readonly lastDecisionTime: number | null;
   readonly lastAction: Action | null;
@@ -26,7 +19,7 @@ export interface EngineSnapshot {
 }
 
 export class IntersectionEngine {
-  private readonly queues: [Vehicle[], Vehicle[], Vehicle[], Vehicle[]] = [[], [], [], []];
+  private readonly queues: [number[], number[], number[], number[]] = [[], [], [], []];
   private time = 0;
   private green: Axis = 'NS';
   private greenAge = 0;
@@ -35,22 +28,19 @@ export class IntersectionEngine {
   private yellowRemaining = 0;
   private allRedRemaining = 0;
   private switchTarget: Axis = 'EW';
-  private nextVehicleId = 0;
   private switches = 0;
-  private readonly ticks: TickRecord[] = [];
   private activeReason = 'Aguardando a primeira decisão.';
   private lastDecisionTime: number | null = null;
   private lastAction: Action | null = null;
   private lastObservation: DecisionObservation | null = null;
   private pendingReward = 0;
   private completedReward: number | null = null;
-  private readonly admittedWaits: number[] = [];
-  private readonly remainingArrivalTimes: number[] = [];
+  private readonly departedWaits: number[] = [];
   private readonly tape: readonly number[];
   private readonly horizon: number;
 
   constructor(tape: readonly number[], horizon: number) {
-    if (horizon <= 0 || horizon % 5 !== 0) throw new Error('Horizonte inválido.');
+    if (horizon <= 0 || horizon % DECISION_INTERVAL !== 0) throw new Error('Horizonte inválido.');
     if (tape.length !== horizon) throw new Error('A fita não corresponde ao horizonte.');
     this.tape = tape;
     this.horizon = horizon;
@@ -64,7 +54,7 @@ export class IntersectionEngine {
 
   applyDecision(controller: Controller): void {
     if (this.time >= this.horizon) throw new Error('O episódio terminou.');
-    if (this.time % 5 !== 0) throw new Error('Decisões só podem ocorrer em limites de intervalo.');
+    if (!this.atDecisionBoundary) throw new Error('Decisões só podem ocorrer em limites de intervalo.');
     const observation = this.getObservation();
     const decision = controller.decide(observation);
     if (!observation.legalActions.includes(decision.action)) {
@@ -98,7 +88,7 @@ export class IntersectionEngine {
       if ((mask & (1 << index)) !== 0) {
         const queue = this.queues[index];
         if (!queue) continue;
-        queue.push({ id: this.nextVehicleId++, arrivalTime: this.time, departureTime: null });
+        queue.push(this.time);
         arrivals[index] = 1;
       }
     }
@@ -109,12 +99,9 @@ export class IntersectionEngine {
       const indexes = this.green === 'NS' ? [0, 1] : [2, 3];
       for (const index of indexes) {
         const queue = this.queues[index];
-        if (queue && queue.length > 0) {
-          const vehicle = queue.shift();
-          if (vehicle) {
-            vehicle.departureTime = this.time + 1;
-            this.admittedWaits.push(vehicle.departureTime - vehicle.arrivalTime);
-          }
+        const arrival = queue?.shift();
+        if (arrival !== undefined) {
+          this.departedWaits.push(this.time + 1 - arrival);
           departures[index] = 1;
         }
       }
@@ -135,19 +122,16 @@ export class IntersectionEngine {
       }
     }
 
-    const queueLengths = this.queues.map((queue) => queue.length) as [number, number, number, number];
     this.pendingReward -= queueLengthsBeforeService.reduce((sum, length) => sum + length, 0);
-    const record = Object.freeze({
+    return Object.freeze({
       time: this.time,
-      arrivals: Object.freeze([...arrivals]),
-      departures: Object.freeze([...departures]),
-      queues: Object.freeze([...queueLengthsBeforeService]) as unknown as readonly [number, number, number, number],
+      arrivals: Object.freeze(arrivals),
+      departures: Object.freeze(departures),
+      queues: Object.freeze(queueLengthsBeforeService),
       green: this.green,
       phase: this.phase,
       yellowAxis: this.yellowAxis,
-    }) as TickRecord;
-    this.ticks.push(record);
-    return record;
+    });
   }
 
   completeInterval(): number {
@@ -166,10 +150,7 @@ export class IntersectionEngine {
       phase: this.phase,
       yellowAxis: this.yellowAxis,
       queues,
-      arrivals: Object.freeze([]),
-      departures: Object.freeze([]),
       switches: this.switches,
-      ticks: Object.freeze([...this.ticks]),
       activeControllerReason: this.activeReason,
       lastDecisionTime: this.lastDecisionTime,
       lastAction: this.lastAction,
@@ -183,8 +164,8 @@ export class IntersectionEngine {
     return this.time >= this.horizon;
   }
 
-  get horizonValue(): number {
-    return this.horizon;
+  get atDecisionBoundary(): boolean {
+    return this.time % DECISION_INTERVAL === 0;
   }
 
   getMetrics(): {
@@ -194,30 +175,16 @@ export class IntersectionEngine {
     observedWaitSum: number;
     observedWaits: number[];
   } {
-    let admissions = 0;
-    let departures = 0;
-    const observedWaits = [...this.admittedWaits];
-    for (let index = 0; index < this.tape.length; index += 1) {
-      const mask = this.tape[index] ?? 0;
-      for (let approach = 0; approach < 4; approach += 1) {
-        if ((mask & (1 << approach)) !== 0) admissions += 1;
-      }
-    }
-    const departedByApproach = [0, 0, 0, 0];
-    for (const tick of this.ticks) {
-      for (let approach = 0; approach < 4; approach += 1) {
-        if (tick.departures[approach] === 1) departedByApproach[approach] = (departedByApproach[approach] ?? 0) + 1;
-      }
-    }
-    departures = departedByApproach.reduce((sum, value) => sum + value, 0);
+    const departures = this.departedWaits.length;
+    const observedWaits = [...this.departedWaits];
     let remaining = 0;
     for (const queue of this.queues) {
       remaining += queue.length;
-      for (const vehicle of queue) {
-        observedWaits.push(this.horizon - vehicle.arrivalTime);
+      for (const arrival of queue) {
+        observedWaits.push(this.time - arrival);
       }
     }
     const observedWaitSum = observedWaits.reduce((sum, wait) => sum + wait, 0);
-    return { admissions, departures, remaining, observedWaitSum, observedWaits };
+    return { admissions: departures + remaining, departures, remaining, observedWaitSum, observedWaits };
   }
 }

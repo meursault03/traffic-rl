@@ -3,6 +3,8 @@ import { IntersectionEngine } from '../src/simulation/engine';
 import { createXorShift32, generateArrivalTape } from '../src/simulation/tape';
 import { encodeState, updateQ, createZeroTable, decodeState } from '../src/controllers/qlearning';
 import { FixedTimeController } from '../src/controllers/baselines';
+import { runEpisode } from '../src/runners/run';
+import { train, trainAsync } from '../src/runners/training';
 import { readFileSync } from 'node:fs';
 import { getTickDuration, getVehicleTransitionDuration } from '../src/ui/playback';
 
@@ -28,12 +30,22 @@ describe('intersection engine', () => {
     const tape = generateArrivalTape({ intensity: 1.4, nsShare: 0.5, horizon: 600, seed: 30000 });
     const engine = new IntersectionEngine(tape, 600);
     while (!engine.finished) {
-      if (engine.snapshot().time % 5 === 0) engine.applyDecision(new FixedTimeController());
+      if (engine.atDecisionBoundary) engine.applyDecision(new FixedTimeController());
       engine.advanceTick();
-      if (engine.snapshot().time % 5 === 0) engine.completeInterval();
+      if (engine.atDecisionBoundary) engine.completeInterval();
     }
     const metrics = engine.getMetrics();
-    expect(metrics.admissions).toBe(metrics.departures + metrics.remaining);
+    const arrivals = tape.reduce((sum, mask) => sum + [1, 2, 4, 8].filter((bit) => mask & bit).length, 0);
+    expect(metrics.admissions).toBe(arrivals);
+    expect(metrics.departures + metrics.remaining).toBe(arrivals);
+  });
+
+  it('counts only executed ticks and includes the service tick in observed wait', () => {
+    const engine = new IntersectionEngine([5, 0, 0, 0, 2], 5);
+    engine.advanceTick();
+    expect(engine.getMetrics()).toEqual({
+      admissions: 2, departures: 1, remaining: 1, observedWaitSum: 2, observedWaits: [1, 1],
+    });
   });
 
   it('rejects illegal switch actions without changing state', () => {
@@ -121,5 +133,32 @@ describe('traffic visualization', () => {
     expect(source).toContain("destination = [-56, centerY + 33]");
     expect(source).toContain("destination = [width + 7, centerY - 71]");
     expect(source).toContain('const CAR_SPACING = 43');
+  });
+});
+
+describe('episode runners', () => {
+  it('reports delay, queue area and throughput consistently for a seeded replay', () => {
+    const settings = { intensity: 1.4, nsShare: 0.5, horizon: 600, seed: 30000 };
+    const result = runEpisode(settings, new FixedTimeController());
+    expect(runEpisode(settings, new FixedTimeController())).toEqual(result);
+    expect(result.traceQueues).toHaveLength(settings.horizon);
+    expect(result.meanWait! * result.admissions).toBeCloseTo(-result.reward);
+    const noTraffic = runEpisode({ ...settings, intensity: 0 }, new FixedTimeController());
+    expect(noTraffic.meanWait).toBeNull();
+    expect(noTraffic.p95Wait).toBeNull();
+  });
+
+  it('keeps sync and async training equivalent and cancels between episodes', async () => {
+    const config = {
+      episodes: 6, seed: 20000, alpha: 0.1, gamma: 0.95, epsilonStart: 0.3, epsilonEnd: 0.02,
+      intensity: 1.4, balancedNSShare: 0.5, nsHeavyNSShare: 0.65, horizon: 30,
+    };
+    const completed = train(config);
+    expect(await trainAsync(config, () => {}, () => false)).toEqual({ ...completed, cancelled: false });
+
+    let cancelled = false;
+    const partial = await trainAsync(config, () => { cancelled = true; }, () => cancelled);
+    expect(partial.cancelled).toBe(true);
+    expect(partial.rewards).toEqual(completed.rewards.slice(0, 1));
   });
 });

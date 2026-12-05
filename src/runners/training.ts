@@ -1,7 +1,6 @@
 import { IntersectionEngine } from '../simulation/engine';
-import { createZeroTable, encodeState, TabularQLearning, updateQ, decodeState } from '../controllers/qlearning';
-import { createXorShift32, generateArrivalTape, type ScenarioSettings } from '../simulation/tape';
-import type { Action } from '../simulation/types';
+import { createZeroTable, encodeState, TabularQLearning, updateQ } from '../controllers/qlearning';
+import { createXorShift32, generateArrivalTape } from '../simulation/tape';
 
 export interface TrainingConfig {
   episodes: number;
@@ -25,70 +24,9 @@ export function validateTrainingConfig(config: TrainingConfig): void {
   }
 }
 
-export function train(config: TrainingConfig, onProgress?: (episode: number, reward: number, epsilon: number) => void): {
-  table: Float64Array;
-  rewards: number[];
-} {
-  validateTrainingConfig(config);
-  const table = createZeroTable();
-  const agentRandom = createXorShift32(config.seed);
-  const learner = new TabularQLearning(table, 0, agentRandom, 'Treinado');
-  const rewards: number[] = [];
+function* trainingEpisodes(config: TrainingConfig, table: Float64Array) {
+  const learner = new TabularQLearning(table, 0, createXorShift32(config.seed), 'Treinado');
   for (let episode = 0; episode < config.episodes; episode += 1) {
-    const epsilon = config.epsilonStart +
-      (config.epsilonEnd - config.epsilonStart) * (episode / (config.episodes - 1));
-    learner.exploration = epsilon;
-    const nsShare = episode % 2 === 0 ? config.balancedNSShare : config.nsHeavyNSShare;
-    const tape = generateArrivalTape({
-      intensity: config.intensity,
-      nsShare,
-      horizon: config.horizon,
-      seed: 10000 + 1000 * 0 + episode,
-    });
-    const engine = new IntersectionEngine(tape, config.horizon);
-    let cumulativeReward = 0;
-    while (!engine.finished) {
-      let stateRow: number | null = null;
-      let action: Action | null = null;
-      if (engine.snapshot().time % 5 === 0) {
-        const observation = engine.getObservation();
-        stateRow = encodeState(observation);
-        const decision = learner.decide(observation);
-        action = decision.action;
-        engine.applyDecision({
-          name: learner.name,
-          decide: () => decision,
-        });
-      }
-      for (let tick = 0; tick < 5 && !engine.finished; tick += 1) {
-        engine.advanceTick();
-      }
-      const reward = engine.completeInterval();
-      cumulativeReward += reward;
-      if (stateRow !== null && action !== null) {
-        const terminal = engine.finished;
-        const nextRow = terminal ? null : encodeState(engine.getObservation());
-        updateQ(table, stateRow, action, reward, nextRow, config.alpha, config.gamma);
-      }
-    }
-    rewards.push(cumulativeReward);
-    onProgress?.(episode + 1, cumulativeReward, epsilon);
-  }
-  return { table, rewards };
-}
-
-export async function trainAsync(
-  config: TrainingConfig,
-  onProgress: (episode: number, reward: number, epsilon: number) => void,
-  isCancelled: () => boolean,
-): Promise<{ table: Float64Array; rewards: number[]; cancelled: boolean }> {
-  validateTrainingConfig(config);
-  const table = createZeroTable();
-  const agentRandom = createXorShift32(config.seed);
-  const learner = new TabularQLearning(table, 0, agentRandom, 'Treinado');
-  const rewards: number[] = [];
-  for (let episode = 0; episode < config.episodes; episode += 1) {
-    if (isCancelled()) return { table, rewards, cancelled: true };
     const epsilon = config.epsilonStart +
       (config.epsilonEnd - config.epsilonStart) * (episode / (config.episodes - 1));
     learner.exploration = epsilon;
@@ -102,26 +40,53 @@ export async function trainAsync(
     const engine = new IntersectionEngine(tape, config.horizon);
     let cumulativeReward = 0;
     while (!engine.finished) {
-      let stateRow: number | null = null;
-      let action: Action | null = null;
-      if (engine.snapshot().time % 5 === 0) {
-        const observation = engine.getObservation();
-        stateRow = encodeState(observation);
-        const decision = learner.decide(observation);
-        action = decision.action;
-        engine.applyDecision({ name: learner.name, decide: () => decision });
-      }
-      for (let tick = 0; tick < 5 && !engine.finished; tick += 1) engine.advanceTick();
+      const observation = engine.getObservation();
+      const decision = learner.decide(observation);
+      engine.applyDecision({ name: learner.name, decide: () => decision });
+      do {
+        engine.advanceTick();
+      } while (!engine.atDecisionBoundary);
       const reward = engine.completeInterval();
       cumulativeReward += reward;
-      if (stateRow !== null && action !== null) {
-        const nextRow = engine.finished ? null : encodeState(engine.getObservation());
-        updateQ(table, stateRow, action, reward, nextRow, config.alpha, config.gamma);
-      }
+      const nextRow = engine.finished ? null : encodeState(engine.getObservation());
+      updateQ(table, encodeState(observation), decision.action, reward, nextRow, config.alpha, config.gamma);
     }
-    rewards.push(cumulativeReward);
-    onProgress(episode + 1, cumulativeReward, epsilon);
-    if (episode % 5 === 4) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    yield { episode: episode + 1, reward: cumulativeReward, epsilon };
   }
-  return { table, rewards, cancelled: false };
+}
+
+export function train(config: TrainingConfig, onProgress?: (episode: number, reward: number, epsilon: number) => void): {
+  table: Float64Array;
+  rewards: number[];
+} {
+  validateTrainingConfig(config);
+  const table = createZeroTable();
+  const rewards: number[] = [];
+  for (const { episode, reward, epsilon } of trainingEpisodes(config, table)) {
+    rewards.push(reward);
+    onProgress?.(episode, reward, epsilon);
+  }
+  return { table, rewards };
+}
+
+export async function trainAsync(
+  config: TrainingConfig,
+  onProgress: (episode: number, reward: number, epsilon: number) => void,
+  isCancelled: () => boolean,
+): Promise<{ table: Float64Array; rewards: number[]; cancelled: boolean }> {
+  validateTrainingConfig(config);
+  const table = createZeroTable();
+  const rewards: number[] = [];
+  const episodes = trainingEpisodes(config, table);
+  while (!isCancelled()) {
+    const next = episodes.next();
+    if (next.done) return { table, rewards, cancelled: false };
+    const { episode, reward, epsilon } = next.value;
+    rewards.push(reward);
+    onProgress(episode, reward, epsilon);
+    if (episode < config.episodes && episode % 5 === 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+  }
+  return { table, rewards, cancelled: true };
 }
