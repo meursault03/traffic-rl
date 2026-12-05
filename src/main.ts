@@ -1,12 +1,12 @@
 import './styles.css';
 import { DECISION_INTERVAL, IntersectionEngine } from './simulation/engine';
-import { generateArrivalTape, type ScenarioSettings } from './simulation/tape';
-import type { TickRecord, Action, Controller, DecisionObservation } from './simulation/types';
+import { generateArrivalTape } from './simulation/tape';
+import type { TickRecord, Controller, DecisionObservation } from './simulation/types';
 import { FixedTimeController, QueueHeuristicController } from './controllers/baselines';
-import { createZeroTable, decodeState, encodeState, TabularQLearning } from './controllers/qlearning';
+import { createZeroTable, decodeState, encodeState, HOLD_INDEX, SWITCH_INDEX, TabularQLearning } from './controllers/qlearning';
 import { runEpisode } from './runners/run';
 import { trainAsync, validateTrainingConfig, type TrainingConfig } from './runners/training';
-import { validatePolicy, type PolicyArtifact } from './policies/policy';
+import { drawRewardChart } from './ui/reward-chart';
 import { getTickDuration, getVehicleTransitionDuration, type PlaybackRate } from './ui/playback';
 
 const app = document.querySelector<HTMLDivElement>('#app');
@@ -14,26 +14,24 @@ if (!app) throw new Error('Elemento raiz não encontrado.');
 
 type ControllerMode = 'fixed' | 'heuristic' | 'untrained' | 'trained';
 
-let intensity = 1.4;
-let nsShare = 0.5;
+
 let seed = 30000;
 let mode: ControllerMode = 'fixed';
-let horizon = 600;
-let tape = generateArrivalTape({ intensity, nsShare, horizon, seed });
-let engine = new IntersectionEngine(tape, horizon);
+const horizon = 600;
+let engine = new IntersectionEngine(generateArrivalTape({ intensity: 1.4, nsShare: 0.5, horizon, seed }), horizon);
 let playing = false;
 let playbackFrame: number | null = null;
 let playbackRate: PlaybackRate = 2;
 let lastFrameTime = 0;
 let playbackAccumulator = 0;
-let trainedTable = createZeroTable();
-let trainedReady = false;
+let completedTable: Float64Array | null = null;
 let trainingRewards: number[] = [];
+let trainingEpisodes = 300;
 
 const fixedController = new FixedTimeController();
 const heuristicController = new QueueHeuristicController();
 const untrainedController = new TabularQLearning(createZeroTable(), 0, { next: () => 0 }, 'Q-Learning sem treino');
-const trainedController = new TabularQLearning(trainedTable, 0, { next: () => 0 }, 'Política treinada');
+const trainedController = new TabularQLearning(createZeroTable(), 0, { next: () => 0 }, 'Política treinada');
 
 app.innerHTML = `
   <header class="topbar">
@@ -43,7 +41,7 @@ app.innerHTML = `
     </div>
     <div class="status-pills">
       <span id="stateStatus" class="pill">Parado</span>
-      <span id="offlineStatus" class="pill ok">Offline pronto</span>
+      <span class="pill ok">Simulação local</span>
     </div>
   </header>
   <main class="layout">
@@ -75,7 +73,7 @@ app.innerHTML = `
             <option value="fixed">Tempo fixo</option>
             <option value="heuristic">Heurística de filas</option>
             <option value="untrained">Q-Learning sem treino</option>
-            <option value="trained">Q-Learning treinado</option>
+            <option value="trained" disabled>Q-Learning treinado</option>
           </select>
         </label>
         <label>Intensidade
@@ -87,7 +85,7 @@ app.innerHTML = `
         <label>Ritmo da reprodução
           <select id="playbackRateSelect"><option value="1">1× · tempo normal</option><option value="2" selected>2× · demonstração</option></select>
         </label>
-        <label>Semente <input id="seedInput" type="number" min="0" max="4294967295" value="30000"></label>
+        <label>Semente <input id="seedInput" type="number" required min="0" max="4294967295" value="30000"></label>
         <button id="playButton" class="primary">Iniciar</button>
         <button id="pauseButton">Pausar</button>
         <button id="stepButton">Avançar 1 s</button>
@@ -108,11 +106,12 @@ app.innerHTML = `
         <select id="rowBins" aria-label="Linha por filas">
           <option value="current">Linha da última decisão</option>
           <option value="0">Todas as filas vazias</option>
-          <option value="40">Filas médias: N/S</option>
-          <option value="80">Filas altas: N/S</option>
+          <option value="medium">Filas médias: N/S</option>
+          <option value="high">Filas altas: N/S</option>
         </select>
-        <select id="rowAxis"><option value="NS">Eixo NS</option><option value="EW">Eixo EW</option></select>
+        <select id="rowAxis" aria-label="Eixo verde da linha"><option value="NS">Eixo NS</option><option value="EW">Eixo EW</option></select>
       </div>
+      <p id="rowDetails" class="source" hidden></p>
       <div id="qTable" class="q-table"></div>
       <p id="policySource" class="source">Fonte: tabela zerada</p>
     </aside>
@@ -127,15 +126,22 @@ app.innerHTML = `
         <label>Exploração final ε <input id="epsilonEndInput" type="number" value="0.02" min="0" max="1" step="0.01"></label>
       </div>
       <div class="training-actions"><button id="trainButton">Iniciar treino</button><button id="cancelTrainButton" disabled>Cancelar</button><button id="applyPolicyButton" disabled>Usar política concluída</button></div>
-      <p id="trainingStatus">Pronta para treinar. A política em tela ainda é a tabela zerada.</p>
-      <canvas id="rewardChart" width="560" height="180" aria-label="Recompensa acumulada por episódio"></canvas>
+      <p id="trainingStatus" role="status">Pronto para treinar.</p>
+      <figure class="reward-figure">
+        <figcaption>
+          <strong>Recompensa por episódio</strong>
+          <span class="reward-legend"><span>Por episódio</span><span>Média móvel de até 20 episódios</span></span>
+        </figcaption>
+        <canvas id="rewardChart" role="img" aria-label="Recompensa acumulada por episódio" aria-describedby="rewardSummary"></canvas>
+        <p id="rewardSummary" class="caveat">A escala vertical se ajusta às recompensas registradas. Valores mais próximos de zero indicam menor espera total.</p>
+      </figure>
     </section>
 
     <section class="panel comparison-panel">
       <h2>Comparação</h2>
       <div class="comparison-actions">
-        <button id="compareButton">Executar comparação balanceada</button>
-        <select id="comparisonScenario"><option value="balanced">Balanceado 50/50</option><option value="ns">NS pesado 65/35</option><option value="ew">EW pesado 35/65</option></select>
+        <button id="compareButton">Executar comparação</button>
+        <select id="comparisonScenario" aria-label="Distribuição da comparação"><option value="balanced">Balanceado 50/50</option><option value="ns">NS pesado 65/35</option><option value="ew">EW pesado 35/65</option></select>
       </div>
       <div id="comparisonTable" class="comparison-table">Selecione a comparação para calcular os 20 testes emparelhados.</div>
       <p class="caveat">Os resultados são limitados ao horizonte de 600 s e ao modelo de filas do cruzamento.</p>
@@ -297,13 +303,6 @@ function positionWaitingCars(queues: readonly [number, number, number, number]):
   }
 }
 
-function signalLabel(axis: 'NS' | 'EW', phase: 'green' | 'yellow' | 'allRed'): string {
-  if (phase === 'allRed') return 'VERMELHO';
-  if (phase === 'yellow' && axis === 'NS') return 'AMARELO';
-  if (phase === 'yellow' && axis === 'EW') return 'AMARELO';
-  return 'VERDE';
-}
-
 function updateUI(): void {
   const snapshot = engine.snapshot();
   const [north, south, east, west] = snapshot.queues;
@@ -313,7 +312,9 @@ function updateUI(): void {
   intersection.classList.toggle('ew-flow', snapshot.phase === 'green' && snapshot.green === 'EW');
   intersection.classList.toggle('is-paused', !playing);
   document.querySelector('#timeLabel')!.textContent = `Tempo ${snapshot.time} / ${horizon} s`;
-  document.querySelector('#boundaryLabel')!.textContent = `Próxima decisão: ${Math.ceil(snapshot.time / DECISION_INTERVAL) * DECISION_INTERVAL} s`;
+  const nextDecision = Math.ceil(snapshot.time / DECISION_INTERVAL) * DECISION_INTERVAL;
+  document.querySelector('#boundaryLabel')!.textContent =
+    snapshot.time === horizon ? 'Horizonte atingido' : nextDecision < horizon ? `Próxima decisão: ${nextDecision} s` : 'Último intervalo do episódio';
   const phaseText = snapshot.phase === 'green'
     ? `${snapshot.green} verde · ${snapshot.greenAge} s`
     : snapshot.phase === 'yellow'
@@ -325,17 +326,18 @@ function updateUI(): void {
   document.querySelector('#eastCount')!.textContent = String(east);
   document.querySelector('#westCount')!.textContent = String(west);
 
-  const nsGreen = snapshot.phase === 'green' && snapshot.green === 'NS';
-  const ewGreen = snapshot.phase === 'green' && snapshot.green === 'EW';
-  for (const id of ['northSignal', 'southSignal']) {
-    const element = document.querySelector<HTMLElement>(`#${id}`)!;
-    const state = nsGreen ? 'green' : snapshot.phase === 'yellow' && snapshot.yellowAxis === 'NS' ? 'yellow' : 'red';
-    element.className = `traffic-light ${id} ${state}`;
-  }
-  for (const id of ['eastSignal', 'westSignal']) {
-    const element = document.querySelector<HTMLElement>(`#${id}`)!;
-    const state = ewGreen ? 'green' : snapshot.phase === 'yellow' && snapshot.yellowAxis === 'EW' ? 'yellow' : 'red';
-    element.className = `traffic-light ${id} ${state}`;
+  const signalState = (axis: 'NS' | 'EW'): string => {
+    if (snapshot.phase === 'green' && snapshot.green === axis) return 'green';
+    if (snapshot.phase === 'yellow' && snapshot.yellowAxis === axis) return 'yellow';
+    return 'red';
+  };
+  const ns = signalState('NS');
+  const ew = signalState('EW');
+  for (const [id, position, state] of [
+    ['northSignal', 'north', ns], ['southSignal', 'south', ns],
+    ['eastSignal', 'east', ew], ['westSignal', 'west', ew],
+  ] as const) {
+    document.querySelector(`#${id}`)!.className = `traffic-light ${position}-signal ${state}`;
   }
   document.querySelector('#stateStatus')!.textContent = snapshot.time >= horizon ? 'Concluído' : playing ? 'Em execução' : 'Parado';
   document.querySelector('#decisionReason')!.textContent = snapshot.activeControllerReason;
@@ -349,33 +351,33 @@ function updateUI(): void {
 function updateQTable(observation: DecisionObservation | null): void {
   const container = document.querySelector<HTMLElement>('#qTable')!;
   const rowSelect = document.querySelector<HTMLSelectElement>('#rowBins')!;
-  let row: number;
-  if (rowSelect.value === 'current' && observation) {
-    row = encodeState(observation);
-  } else if (rowSelect.value === '0') {
-    row = encodeState({ time: 0, green: 'NS', greenAge: 10, queues: [0, 0, 0, 0], legalActions: ['hold', 'switch'] });
-  } else {
-    row = encodeState({ time: 0, green: 'NS', greenAge: 10, queues: [4, 4, 1, 1], legalActions: ['hold', 'switch'] });
-  }
-  const axis = document.querySelector<HTMLSelectElement>('#rowAxis')!.value as 'NS' | 'EW';
-  const decoded = decodeState(row);
-  row = encodeState({ time: 0, green: axis, greenAge: decoded.age === 0 ? 0 : decoded.age === 1 ? 5 : 10,
-    queues: [
-      decoded.bins[0] === 0 ? 0 : decoded.bins[0] === 1 ? 2 : 5,
-      decoded.bins[1] === 0 ? 0 : decoded.bins[1] === 1 ? 2 : 5,
-      decoded.bins[2] === 0 ? 0 : decoded.bins[2] === 1 ? 2 : 5,
-      decoded.bins[3] === 0 ? 0 : decoded.bins[3] === 1 ? 2 : 5,
-    ], legalActions: decoded.age === 2 ? ['hold', 'switch'] : ['hold'] });
-  const table = mode === 'trained' ? trainedTable : mode === 'untrained' ? untrainedController.table : createZeroTable();
-  const switchAvailable = decoded.age === 2;
-  container.innerHTML = `
-    <div><span>Manter</span><strong>${(table[row * 2] ?? 0).toFixed(2)}</strong></div>
-    <div><span>Trocar</span><strong>${switchAvailable ? (table[row * 2 + 1] ?? 0).toFixed(2) : 'Indisponível'}</strong></div>
-  `;
+  const details = document.querySelector<HTMLElement>('#rowDetails')!;
+  const axisSelect = document.querySelector<HTMLSelectElement>('#rowAxis')!;
+  axisSelect.disabled = rowSelect.value === 'current';
+  const table = mode === 'trained' ? trainedController.table : mode === 'untrained' ? untrainedController.table : null;
   document.querySelector('#policySource')!.textContent =
-    mode === 'trained' && trainedReady ? 'Fonte: política concluída localmente' :
-    mode === 'trained' ? 'Fonte: política treinada (aguardando treino)' :
+    mode === 'trained' ? 'Fonte: política local aplicada' :
     mode === 'untrained' ? 'Fonte: tabela zerada' : 'Fonte: sem tabela Q ativa';
+  details.hidden = !table || (rowSelect.value === 'current' && !observation);
+  if (details.hidden || !table) {
+    container.textContent = table ? 'Avance 1 s para registrar a primeira decisão.' : 'Selecione um controlador Q-Learning.';
+    return;
+  }
+
+  const queues = rowSelect.value === '0' ? [0, 0, 0, 0] as const :
+    rowSelect.value === 'medium' ? [2, 2, 0, 0] as const : [5, 5, 0, 0] as const;
+  const row = encodeState(rowSelect.value === 'current' && observation ? observation : {
+    time: 0, green: axisSelect.value === 'EW' ? 'EW' : 'NS', greenAge: 10, queues, legalActions: ['hold', 'switch'],
+  });
+  const { age, bins, green } = decodeState(row);
+  const binLabels = ['0', '1–3', '4+'];
+  const ageLabels = ['0–4', '5–9', '10+'];
+  details.textContent = `Verde ${green} há ${ageLabels[age]} s · Faixas de fila N/S/L/O: ${bins.map((bin) => binLabels[bin]).join(' / ')}`;
+  if (rowSelect.value === 'current') axisSelect.value = green;
+  container.innerHTML = `
+    <div><span>Manter</span><strong>${table[row * 2 + HOLD_INDEX]!.toFixed(2)}</strong></div>
+    <div><span>Trocar</span><strong>${age === 2 ? table[row * 2 + SWITCH_INDEX]!.toFixed(2) : 'Indisponível'}</strong></div>
+  `;
 }
 
 function advanceOneSecond(): void {
@@ -392,21 +394,24 @@ function advanceOneSecond(): void {
 }
 
 function resetEpisode(): void {
-  stopPlayback();
-  const seedValue = Number(document.querySelector<HTMLInputElement>('#seedInput')!.value);
-  if (!Number.isInteger(seedValue) || seedValue < 0 || seedValue > 0xffffffff) {
-    alert('A semente deve ser um inteiro sem sinal de 32 bits.');
-    return;
+  const seedInput = document.querySelector<HTMLInputElement>('#seedInput')!;
+  const seedValue = seedInput.valueAsNumber;
+  if (!seedInput.checkValidity()) {
+    seedInput.reportValidity();
+    seedInput.value = String(seed);
+  } else {
+    seed = seedValue;
   }
-  seed = seedValue;
-  tape = generateArrivalTape({ intensity, nsShare, horizon, seed });
-  engine = new IntersectionEngine(tape, horizon);
+  const intensity = Number(document.querySelector<HTMLSelectElement>('#intensitySelect')!.value);
+  const nsShare = Number(document.querySelector<HTMLSelectElement>('#shareSelect')!.value);
+  mode = document.querySelector<HTMLSelectElement>('#controllerSelect')!.value as ControllerMode;
+  engine = new IntersectionEngine(generateArrivalTape({ intensity, nsShare, horizon, seed }), horizon);
   clearVisualCars();
-  updateUI();
+  stopPlayback();
 }
 
 function startPlayback(): void {
-  if (playing) return;
+  if (playing || engine.finished) return;
   playing = true;
   lastFrameTime = 0;
   playbackAccumulator = 0;
@@ -440,35 +445,25 @@ function stopPlayback(): void {
   updateUI();
 }
 
-function drawRewardChart(rewards: readonly number[]): void {
-  const canvas = document.querySelector<HTMLCanvasElement>('#rewardChart')!;
-  const context = canvas.getContext('2d');
-  if (!context || rewards.length === 0) return;
-  context.clearRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = '#f8fafc';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  const min = Math.min(...rewards);
-  const max = Math.max(...rewards);
-  context.strokeStyle = '#2563eb';
-  context.lineWidth = 2;
-  context.beginPath();
-  rewards.forEach((reward, index) => {
-    const x = rewards.length === 1 ? 0 : index * canvas.width / (rewards.length - 1);
-    const y = max === min ? canvas.height / 2 : (max - reward) * (canvas.height - 20) / (max - min) + 10;
-    if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
-  });
-  context.stroke();
+const rewardCanvas = document.querySelector<HTMLCanvasElement>('#rewardChart')!;
+function renderTrainingChart(): void {
+  drawRewardChart(rewardCanvas, trainingRewards, trainingEpisodes);
+  const latest = trainingRewards.at(-1);
+  document.querySelector('#rewardSummary')!.textContent = latest === undefined
+    ? 'Valores mais próximos de zero indicam menor espera total.'
+    : `Episódios registrados: ${trainingRewards.length}/${trainingEpisodes}. Última recompensa: ${latest.toLocaleString('pt-BR')} veículo·s. Valores mais próximos de zero indicam menor espera total.`;
 }
+new ResizeObserver(renderTrainingChart).observe(rewardCanvas);
 
 let trainingCancelled = false;
 async function startTraining(): Promise<void> {
   try {
     const config: TrainingConfig = {
-      episodes: Number(document.querySelector<HTMLInputElement>('#episodesInput')!.value),
-      alpha: Number(document.querySelector<HTMLInputElement>('#alphaInput')!.value),
-      gamma: Number(document.querySelector<HTMLInputElement>('#gammaInput')!.value),
-      epsilonStart: Number(document.querySelector<HTMLInputElement>('#epsilonStartInput')!.value),
-      epsilonEnd: Number(document.querySelector<HTMLInputElement>('#epsilonEndInput')!.value),
+      episodes: document.querySelector<HTMLInputElement>('#episodesInput')!.valueAsNumber,
+      alpha: document.querySelector<HTMLInputElement>('#alphaInput')!.valueAsNumber,
+      gamma: document.querySelector<HTMLInputElement>('#gammaInput')!.valueAsNumber,
+      epsilonStart: document.querySelector<HTMLInputElement>('#epsilonStartInput')!.valueAsNumber,
+      epsilonEnd: document.querySelector<HTMLInputElement>('#epsilonEndInput')!.valueAsNumber,
       seed: 20000,
       balancedNSShare: 0.5,
       nsHeavyNSShare: 0.65,
@@ -477,27 +472,34 @@ async function startTraining(): Promise<void> {
     };
     validateTrainingConfig(config);
     trainingCancelled = false;
+    trainingRewards = [];
+    trainingEpisodes = config.episodes;
+    renderTrainingChart();
+    document.querySelector('#trainingStatus')!.textContent = 'Iniciando treino…';
     (document.querySelector('#trainButton') as HTMLButtonElement).disabled = true;
     (document.querySelector('#cancelTrainButton') as HTMLButtonElement).disabled = false;
+    (document.querySelector('#applyPolicyButton') as HTMLButtonElement).disabled = true;
     await new Promise<void>((resolve) => window.setTimeout(resolve, 20));
     const result = await trainAsync(config, (episode, reward, epsilon) => {
-      document.querySelector('#trainingStatus')!.textContent =
-        `Episódio ${episode}/${config.episodes} · ε ${epsilon.toFixed(3)} · recompensa ${reward.toFixed(0)}`;
       trainingRewards.push(reward);
-      if (episode % 10 === 0) drawRewardChart(trainingRewards);
+      if (episode === 1 || episode % 10 === 0) {
+        document.querySelector('#trainingStatus')!.textContent =
+          `Episódio ${episode}/${config.episodes} · ε ${epsilon.toFixed(3)} · recompensa ${reward.toFixed(0)}`;
+        renderTrainingChart();
+      }
     }, () => trainingCancelled);
-    if (!result.cancelled) {
-      trainedTable = result.table;
-      trainedReady = true;
-      trainedController.table = trainedTable;
-      trainingRewards = result.rewards;
-      drawRewardChart(trainingRewards);
+    renderTrainingChart();
+    if (result.cancelled) {
+      document.querySelector('#trainingStatus')!.textContent = `Treino cancelado após ${result.rewards.length} episódios.`;
+    } else {
+      completedTable = result.table;
       document.querySelector('#trainingStatus')!.textContent = `Treino concluído: ${config.episodes} episódios. Política pronta para aplicar.`;
-      (document.querySelector('#applyPolicyButton') as HTMLButtonElement).disabled = false;
+      document.querySelector('#comparisonTable')!.textContent = 'Execute a comparação para incluir a política recém-treinada.';
     }
   } catch (error) {
     document.querySelector('#trainingStatus')!.textContent = error instanceof Error ? error.message : 'Falha no treino.';
   } finally {
+    (document.querySelector('#applyPolicyButton') as HTMLButtonElement).disabled = completedTable === null;
     (document.querySelector('#trainButton') as HTMLButtonElement).disabled = false;
     (document.querySelector('#cancelTrainButton') as HTMLButtonElement).disabled = true;
   }
@@ -505,57 +507,65 @@ async function startTraining(): Promise<void> {
 
 function cancelTraining(): void {
   trainingCancelled = true;
-  document.querySelector('#trainingStatus')!.textContent = 'Cancelamento solicitado. Conclua o lote atual antes de aplicar outra política.';
+  document.querySelector('#trainingStatus')!.textContent = 'Cancelamento solicitado…';
 }
 
 function compare(): void {
   const scenario = document.querySelector<HTMLSelectElement>('#comparisonScenario')!.value;
+  const firstSeed = scenario === 'ns' ? 30100 : scenario === 'ew' ? 30200 : 30000;
+  const tapeCount = 20;
   const nsShareValue = scenario === 'ns' ? 0.65 : scenario === 'ew' ? 0.35 : 0.5;
-  const policyTable = trainedReady ? trainedTable : createZeroTable();
+  const tapes = Array.from({ length: tapeCount }, (_, index) =>
+    generateArrivalTape({ intensity: 1.4, nsShare: nsShareValue, horizon, seed: firstSeed + index }),
+  );
   const controllers: { name: string; controller: Controller }[] = [
     { name: 'Tempo fixo', controller: fixedController },
     { name: 'Heurística', controller: heuristicController },
     { name: 'Q-Learning zerado', controller: untrainedController },
-    { name: 'Q-Learning treinado', controller: new TabularQLearning(policyTable, 0, { next: () => 0 }, 'Treinado') },
   ];
+  if (completedTable) {
+    controllers.push({
+      name: 'Q-Learning treinado',
+      controller: new TabularQLearning(completedTable, 0, { next: () => 0 }, 'Treinado'),
+    });
+  }
   const rows = controllers.map(({ name, controller }) => {
     let waitSum = 0;
+    let p95Sum = 0;
     let count = 0;
     let remaining = 0;
     let departures = 0;
-    for (let tapeIndex = 0; tapeIndex < 20; tapeIndex += 1) {
-      const result = runEpisode({
-        intensity: 1.4,
-        nsShare: nsShareValue,
-        horizon: 600,
-        seed: 30000 + (scenario === 'ns' ? 100 : scenario === 'ew' ? 200 : 0) + tapeIndex,
-      }, controller);
-      if (result.meanWait !== null) {
+    for (const tape of tapes) {
+      const result = runEpisode(tape, controller);
+      if (result.meanWait !== null && result.p95Wait !== null) {
         waitSum += result.meanWait;
+        p95Sum += result.p95Wait;
         count += 1;
       }
       remaining += result.remaining;
       departures += result.departures;
     }
-    return { name, mean: count ? waitSum / count : null, remaining: remaining / 20, departures: departures / 20 };
+    return {
+      name, mean: count ? waitSum / count : null, p95: count ? p95Sum / count : null,
+      remaining: remaining / tapeCount, departures: departures / tapeCount,
+    };
   });
+  const delay = (value: number | null): string =>
+    value === null ? 'N/A' : `${value.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} s`;
+  const nsPercent = Math.round(nsShareValue * 100);
   document.querySelector('#comparisonTable')!.innerHTML = `
-    <table><thead><tr><th>Controlador</th><th>Espera média observada</th><th>Na fila ao fim</th><th>Partidas</th></tr></thead>
-    <tbody>${rows.map((row) => `<tr><td>${row.name}</td><td>${row.mean == null ? 'N/A' : `${row.mean.toFixed(2)} s`}</td><td>${row.remaining.toFixed(1)}</td><td>${row.departures.toFixed(1)}</td></tr>`).join('')}</tbody></table>`;
+    <p id="comparisonContext">Demanda NS/EW ${nsPercent}/${100 - nsPercent}, intensidade 1,4 · ${tapeCount} fitas de ${horizon} s · sementes ${firstSeed}–${firstSeed + tapeCount - 1}. ${completedTable ? 'Q-Learning treinado usa o último treino concluído.' : 'Conclua um treino para incluir o Q-Learning treinado.'}</p>
+    <div class="comparison-scroll" role="region" aria-label="Resultados da comparação" tabindex="0">
+    <table aria-describedby="comparisonContext">
+      <thead><tr><th scope="col">Controlador</th><th scope="col">Espera média observada</th><th scope="col">P95 médio por episódio</th><th scope="col">Na fila ao fim</th><th scope="col">Partidas</th></tr></thead>
+      <tbody>${rows.map((row) => `<tr><th scope="row">${row.name}</th><td>${delay(row.mean)}</td><td>${delay(row.p95)}</td><td>${row.remaining.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}</td><td>${row.departures.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}</td></tr>`).join('')}</tbody>
+    </table>
+    </div>`;
 }
 
-document.querySelector('#controllerSelect')!.addEventListener('change', (event) => {
-  mode = (event.target as HTMLSelectElement).value as ControllerMode;
-  resetEpisode();
-});
-document.querySelector('#intensitySelect')!.addEventListener('change', (event) => {
-  intensity = Number((event.target as HTMLSelectElement).value);
-  resetEpisode();
-});
-document.querySelector('#shareSelect')!.addEventListener('change', (event) => {
-  nsShare = Number((event.target as HTMLSelectElement).value);
-  resetEpisode();
-});
+for (const id of ['controllerSelect', 'intensitySelect', 'shareSelect']) {
+  document.querySelector(`#${id}`)!.addEventListener('change', resetEpisode);
+}
 document.querySelector('#playbackRateSelect')!.addEventListener('change', (event) => {
   playbackRate = Number((event.target as HTMLSelectElement).value) as PlaybackRate;
   document.querySelectorAll<HTMLElement>('.animated-car').forEach(setCarMotionDurations);
@@ -567,8 +577,11 @@ document.querySelector('#resetButton')!.addEventListener('click', resetEpisode);
 document.querySelector('#trainButton')!.addEventListener('click', () => void startTraining());
 document.querySelector('#cancelTrainButton')!.addEventListener('click', cancelTraining);
 document.querySelector('#applyPolicyButton')!.addEventListener('click', () => {
-  mode = 'trained';
-  (document.querySelector('#controllerSelect') as HTMLSelectElement).value = 'trained';
+  if (!completedTable) return;
+  const select = document.querySelector<HTMLSelectElement>('#controllerSelect')!;
+  select.querySelector<HTMLOptionElement>('option[value="trained"]')!.disabled = false;
+  trainedController.table = completedTable;
+  select.value = 'trained';
   resetEpisode();
   document.querySelector('#trainingStatus')!.textContent = 'Política concluída aplicada e congelada para avaliação.';
 });
@@ -577,5 +590,4 @@ document.querySelector('#comparisonScenario')!.addEventListener('change', compar
 document.querySelector('#rowBins')!.addEventListener('change', () => updateUI());
 document.querySelector('#rowAxis')!.addEventListener('change', () => updateUI());
 
-trainedController.table = trainedTable;
 updateUI();

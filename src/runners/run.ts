@@ -1,6 +1,5 @@
 import { IntersectionEngine } from '../simulation/engine';
 import type { Controller } from '../simulation/types';
-import { generateArrivalTape, type ScenarioSettings } from '../simulation/tape';
 
 export interface EpisodeResult {
   readonly meanWait: number | null;
@@ -19,9 +18,8 @@ export function nearestRankP95(values: readonly number[]): number | null {
   return sorted[Math.ceil(0.95 * sorted.length) - 1] ?? null;
 }
 
-export function runEpisode(settings: ScenarioSettings, controller: Controller): EpisodeResult {
-  const tape = generateArrivalTape(settings);
-  const engine = new IntersectionEngine(tape, settings.horizon);
+export function runEpisode(tape: readonly number[], controller: Controller): EpisodeResult {
+  const engine = new IntersectionEngine(tape, tape.length);
   let cumulativeReward = 0;
   const trace: (readonly [number, number, number, number])[] = [];
   while (!engine.finished) {

@@ -139,11 +139,11 @@ describe('traffic visualization', () => {
 describe('episode runners', () => {
   it('reports delay, queue area and throughput consistently for a seeded replay', () => {
     const settings = { intensity: 1.4, nsShare: 0.5, horizon: 600, seed: 30000 };
-    const result = runEpisode(settings, new FixedTimeController());
-    expect(runEpisode(settings, new FixedTimeController())).toEqual(result);
+    const result = runEpisode(generateArrivalTape(settings), new FixedTimeController());
+    expect(runEpisode(generateArrivalTape(settings), new FixedTimeController())).toEqual(result);
     expect(result.traceQueues).toHaveLength(settings.horizon);
     expect(result.meanWait! * result.admissions).toBeCloseTo(-result.reward);
-    const noTraffic = runEpisode({ ...settings, intensity: 0 }, new FixedTimeController());
+    const noTraffic = runEpisode(generateArrivalTape({ ...settings, intensity: 0 }), new FixedTimeController());
     expect(noTraffic.meanWait).toBeNull();
     expect(noTraffic.p95Wait).toBeNull();
   });
